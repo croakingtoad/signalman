@@ -1,0 +1,42 @@
+#!/bin/bash
+# Systemd-based Claude wrapper - prevents resource exhaustion
+# Deploy to: /home/marty/.local/bin/claude-systemd-wrapper
+
+# Point to actual Claude installation (symlink target)
+CLAUDE_REAL="/opt/node22/lib/node_modules/@anthropic-ai/claude-code/cli.js"
+CGROUP_SLICE="claude-code.slice"
+
+# Verify claude exists
+if [[ ! -f "$CLAUDE_REAL" ]]; then
+    # Fallback: try to find it via symlink
+    CLAUDE_BIN=$(which claude 2>/dev/null)
+    if [[ -L "$CLAUDE_BIN" ]]; then
+        CLAUDE_REAL=$(readlink -f "$CLAUDE_BIN")
+    else
+        echo "ERROR: Cannot find Claude installation" >&2
+        exit 1
+    fi
+fi
+
+# Run parent sessions in systemd-managed scope with limits
+if [[ "$*" =~ "--dangerously-skip-permissions" ]] || [[ "$*" =~ "--resume" ]]; then
+    SESSION_ID=$(date +%s)-$$
+
+    # Memory limits for 21GB system:
+    # - MemoryHigh=6G: Start throttling at 6GB (soft limit)
+    # - MemoryMax=10G: Hard kill at 10GB (emergency brake)
+    # This allows ~2-3 concurrent sessions safely with headroom for system
+    systemd-run \
+        --user \
+        --scope \
+        --slice="$CGROUP_SLICE" \
+        --unit="claude-parent-$SESSION_ID" \
+        --property=CPUQuota=160% \
+        --property=MemoryHigh=6G \
+        --property=MemoryMax=10G \
+        --quiet \
+        exec node "$CLAUDE_REAL" "$@"
+else
+    # Subagents and other uses - run directly
+    exec node "$CLAUDE_REAL" "$@"
+fi
